@@ -53,6 +53,48 @@ function loadUserData(userId: string): Partial<UserData> {
   } catch { return {}; }
 }
 
+// ─── Lixeira de perfis ────────────────────────────────────────────────────────
+
+const LIXEIRA_PREFIX = "financier-lixeira-";
+
+export interface PerfilExcluido {
+  user: UserProfile;
+  excluidoEm: string;
+  data: Partial<UserData>;
+}
+
+export function listarPerfisExcluidos(): PerfilExcluido[] {
+  const out: PerfilExcluido[] = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (!k?.startsWith(LIXEIRA_PREFIX)) continue;
+    try { out.push(JSON.parse(localStorage.getItem(k)!)); } catch {}
+  }
+  return out.sort((a, b) => b.excluidoEm.localeCompare(a.excluidoEm));
+}
+
+function userDataFromState(state: UserData): UserData {
+  return {
+    transactions: state.transactions,
+    history: state.history,
+    selectedBank: state.selectedBank,
+    fixedCategoryIds: state.fixedCategoryIds,
+    cfCvConfigured: state.cfCvConfigured,
+    customCategoriesIncome: state.customCategoriesIncome,
+    customCategoriesExpense: state.customCategoriesExpense,
+    customSubItemsExpense: state.customSubItemsExpense,
+    customSubItemsIncome: state.customSubItemsIncome,
+    monthFilter: state.monthFilter,
+    yearFilter: state.yearFilter,
+    activeHistoryEntryId: state.activeHistoryEntryId,
+    contas: state.contas,
+    bankBalance: state.bankBalance,
+    excludedCategoryIds: state.excludedCategoryIds,
+    categoryRules: state.categoryRules,
+    saldoInicial: state.saldoInicial,
+  };
+}
+
 // ─── Migration ────────────────────────────────────────────────────────────────
 
 function migrateTransaction(tx: Transaction): Transaction {
@@ -119,7 +161,8 @@ interface FinancierState {
   users: UserProfile[];
   activeUserId: string;
   addUser: (name: string) => void;
-  removeUser: (id: string) => void;
+  removeUser: (id: string) => boolean; // false = não excluiu (sem cópia de segurança)
+  restaurarPerfil: (user: UserProfile, data: Partial<UserData>) => "ok" | "ja-existe" | "sem-espaco";
   renameUser: (id: string, name: string) => void;
   switchUser: (id: string) => void;
   getAllUsersData: () => {
@@ -195,23 +238,46 @@ export const useFinancierStore = create<FinancierState>()(
         return { users: [...state.users, { id, name: trimmed, createdAt: new Date().toISOString() }] };
       }),
 
-      removeUser: (id) => set((state) => {
-        if (state.users.length <= 1) return {};
+      removeUser: (id) => {
+        const state = get();
+        const user = state.users.find((u) => u.id === id);
+        if (!user || state.users.length <= 1) return false;
+
+        // Só apaga depois que a cópia na lixeira estiver gravada e legível
+        const data = id === state.activeUserId ? userDataFromState(state) : loadUserData(id);
+        const key = LIXEIRA_PREFIX + id;
+        const copia = JSON.stringify({ user, excluidoEm: new Date().toISOString(), data } satisfies PerfilExcluido);
+        try { localStorage.setItem(key, copia); } catch { return false; }
+        if (localStorage.getItem(key) !== copia) return false;
+
         const newUsers = state.users.filter((u) => u.id !== id);
-        try { localStorage.removeItem(`financier-data-${id}`); } catch {}
+        localStorage.removeItem(`financier-data-${id}`);
 
-        if (state.activeUserId !== id) return { users: newUsers };
+        if (state.activeUserId !== id) {
+          set({ users: newUsers });
+        } else {
+          const next = newUsers[0];
+          set({
+            users: newUsers,
+            activeUserId: next.id,
+            activeTab: "upload" as AppTab,
+            ...applyUserData(loadUserData(next.id)),
+          });
+        }
+        return true;
+      },
 
-        // Active user removed — switch to first remaining
-        const next = newUsers[0];
-        const data = loadUserData(next.id);
-        return {
-          users: newUsers,
-          activeUserId: next.id,
-          activeTab: "upload" as AppTab,
-          ...applyUserData(data),
-        };
-      }),
+      // Mantém o id original: vínculos como o destino das cobranças de Franquias voltam a valer
+      restaurarPerfil: (user, data) => {
+        if (get().users.some((u) => u.id === user.id)) return "ja-existe";
+        const key = `financier-data-${user.id}`;
+        const texto = JSON.stringify(data);
+        try { localStorage.setItem(key, texto); } catch { return "sem-espaco"; }
+        if (localStorage.getItem(key) !== texto) return "sem-espaco";
+        set((state) => ({ users: [...state.users, user] }));
+        localStorage.removeItem(LIXEIRA_PREFIX + user.id);
+        return "ok";
+      },
 
       renameUser: (id, name) => set((state) => ({
         users: state.users.map((u) => u.id === id ? { ...u, name: name.trim() } : u),
@@ -222,25 +288,7 @@ export const useFinancierStore = create<FinancierState>()(
         if (id === state.activeUserId) return;
 
         // Save current user's data
-        saveUserData(state.activeUserId, {
-          transactions: state.transactions,
-          history: state.history,
-          selectedBank: state.selectedBank,
-          fixedCategoryIds: state.fixedCategoryIds,
-          cfCvConfigured: state.cfCvConfigured,
-          customCategoriesIncome: state.customCategoriesIncome,
-          customCategoriesExpense: state.customCategoriesExpense,
-          customSubItemsExpense: state.customSubItemsExpense,
-          customSubItemsIncome:  state.customSubItemsIncome,
-          monthFilter: state.monthFilter,
-          yearFilter: state.yearFilter,
-          activeHistoryEntryId: state.activeHistoryEntryId,
-          contas: state.contas,
-          bankBalance: state.bankBalance,
-          excludedCategoryIds: state.excludedCategoryIds,
-          categoryRules: state.categoryRules,
-          saldoInicial: state.saldoInicial,
-        });
+        saveUserData(state.activeUserId, userDataFromState(state));
 
         const data = loadUserData(id);
         set({ activeUserId: id, activeTab: "upload", ...applyUserData(data) });

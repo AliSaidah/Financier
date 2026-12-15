@@ -1,6 +1,6 @@
-import { useState } from "react";
-import { Check, Info, LayoutDashboard, Plus, Trash2, User, X } from "lucide-react";
-import { useFinancierStore, UserProfile } from "../store/useFinancierStore";
+import { useRef, useState } from "react";
+import { AlertTriangle, Check, FileUp, Info, LayoutDashboard, Plus, RotateCcw, Trash2, User, X } from "lucide-react";
+import { listarPerfisExcluidos, useFinancierStore, UserProfile } from "../store/useFinancierStore";
 
 interface Props {
   onClose: () => void;
@@ -51,8 +51,97 @@ function UserRow({
   );
 }
 
+const norm = (s: string) => s.trim().toLowerCase();
+
+function ExcluirPerfilModal({ user, onCancel, onConfirm }: {
+  user: UserProfile; onCancel: () => void; onConfirm: () => void;
+}) {
+  const getAllUsersData  = useFinancierStore((s) => s.getAllUsersData);
+  const getAllUsersContas = useFinancierStore((s) => s.getAllUsersContas);
+  const [digitado, setDigitado] = useState("");
+  const [resumo] = useState(() => {
+    const contas = getAllUsersContas().find((u) => u.id === user.id)?.contas ?? [];
+    return {
+      transacoes: getAllUsersData().find((u) => u.id === user.id)?.transactions.length ?? 0,
+      pagar: contas.filter((c) => c.tipo === "pagar").length,
+      receber: contas.filter((c) => c.tipo === "receber").length,
+    };
+  });
+  const confere = norm(digitado) === norm(user.name);
+
+  return (
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 backdrop-blur-sm">
+      <div className="w-full max-w-sm rounded-2xl border border-rose-500/25 bg-slate-900 p-5 shadow-2xl">
+        <div className="flex items-center gap-2 text-rose-400">
+          <AlertTriangle size={17} className="shrink-0" />
+          <h2 className="text-sm font-semibold">Excluir o perfil "{user.name}"?</h2>
+        </div>
+        <p className="mt-3 text-sm text-slate-300">
+          Ele tem {resumo.transacoes} transações, {resumo.pagar} contas a pagar e {resumo.receber} contas a receber.
+        </p>
+        <p className="mt-2 text-xs text-slate-500">
+          O perfil vai para "Perfis excluídos", aqui em Configurações, e pode ser restaurado.
+        </p>
+        <label className="mt-4 block text-xs text-slate-400">
+          Para confirmar, digite <b className="text-slate-200">{user.name}</b>
+          <input
+            autoFocus
+            value={digitado}
+            onChange={(e) => setDigitado(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Escape") onCancel(); }}
+            className="mt-1.5 w-full rounded-lg border border-white/[0.08] bg-white/[0.04] px-3 py-2 text-sm text-white outline-none focus:border-rose-400/40"
+          />
+        </label>
+        <div className="mt-4 flex gap-3">
+          <button onClick={onCancel} className="flex-1 rounded-xl border border-white/[0.08] py-2 text-sm text-slate-300 transition hover:bg-white/[0.04]">Cancelar</button>
+          <button onClick={onConfirm} disabled={!confere}
+            className="flex-1 rounded-xl bg-rose-500/15 py-2 text-sm font-medium text-rose-400 transition hover:bg-rose-500/25 disabled:cursor-not-allowed disabled:opacity-30">
+            Excluir perfil
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function SettingsModal({ onClose }: Props) {
-  const { users, activeUserId, addUser, removeUser, switchUser, setActiveTab } = useFinancierStore();
+  const { users, activeUserId, addUser, removeUser, restaurarPerfil, switchUser, setActiveTab } = useFinancierStore();
+  const [excluindo, setExcluindo] = useState<UserProfile | null>(null);
+  const [excluidos, setExcluidos] = useState(listarPerfisExcluidos);
+  const [aviso, setAviso] = useState<{ ok: boolean; texto: string } | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  function confirmarExclusao() {
+    if (!excluindo) return;
+    const ok = removeUser(excluindo.id);
+    setAviso(ok
+      ? { ok, texto: `"${excluindo.name}" foi para Perfis excluídos.` }
+      : { ok, texto: "Não excluí: não consegui guardar a cópia de segurança do perfil." });
+    setExcluindo(null);
+    setExcluidos(listarPerfisExcluidos());
+  }
+
+  function restaurar(user: UserProfile, data: Parameters<typeof restaurarPerfil>[1]) {
+    const r = restaurarPerfil(user, data);
+    setAviso(
+      r === "ok" ? { ok: true, texto: `Perfil "${user.name}" restaurado. Clique em Usar para abrir.` }
+      : r === "ja-existe" ? { ok: false, texto: `O perfil "${user.name}" já existe no app. Nada foi alterado.` }
+      : { ok: false, texto: "Sem espaço para restaurar o perfil. Nada foi alterado." });
+    setExcluidos(listarPerfisExcluidos());
+  }
+
+  async function restaurarArquivo(file: File) {
+    try {
+      const j = JSON.parse(await file.text());
+      const valido = j?.formato === "financier-perfil" && typeof j.user?.id === "string" && typeof j.user?.name === "string"
+        && Array.isArray(j.data?.transactions) && Array.isArray(j.data?.contas);
+      if (!valido) throw new Error();
+      restaurar({ id: j.user.id, name: j.user.name, createdAt: j.user.createdAt ?? new Date().toISOString() }, j.data);
+    } catch {
+      setAviso({ ok: false, texto: "Esse arquivo não é uma cópia de perfil do Financier." });
+    }
+  }
+
   const [newName, setNewName] = useState("");
   const [showInput, setShowInput] = useState(false);
 
@@ -70,7 +159,7 @@ export function SettingsModal({ onClose }: Props) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-      <div className="w-full max-w-sm rounded-2xl border border-white/[0.08] bg-slate-900 shadow-2xl">
+      <div className="max-h-[90vh] w-full max-w-sm overflow-y-auto rounded-2xl border border-white/[0.08] bg-slate-900 shadow-2xl">
 
         {/* Header */}
         <div className="flex items-center justify-between border-b border-white/[0.06] px-5 py-4">
@@ -96,7 +185,7 @@ export function SettingsModal({ onClose }: Props) {
                 isActive={user.id === activeUserId}
                 canDelete={users.length > 1}
                 onSwitch={() => { switchUser(user.id); onClose(); }}
-                onDelete={() => removeUser(user.id)}
+                onDelete={() => { setAviso(null); setExcluindo(user); }}
               />
             ))}
           </div>
@@ -141,6 +230,33 @@ export function SettingsModal({ onClose }: Props) {
             )}
           </div>
 
+          {aviso && (
+            <p className={`mt-3 rounded-xl px-3 py-2 text-xs ${aviso.ok ? "bg-emerald-500/10 text-emerald-300" : "bg-amber-500/10 text-amber-300"}`}>{aviso.texto}</p>
+          )}
+
+          {/* Recuperação de perfis */}
+          <div className="mt-4 border-t border-white/[0.06] pt-4">
+            <p className="mb-2 text-[10px] font-medium uppercase tracking-wider text-slate-500">Perfis excluídos</p>
+            {excluidos.map((p) => (
+              <div key={p.user.id} className="mb-1.5 flex items-center gap-2 rounded-xl bg-white/[0.03] px-3 py-2">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm text-slate-300">{p.user.name}</p>
+                  <p className="text-[10px] text-slate-500">excluído em {new Date(p.excluidoEm).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}</p>
+                </div>
+                <button onClick={() => restaurar(p.user, p.data)}
+                  className="flex items-center gap-1 rounded-lg bg-white/[0.06] px-2.5 py-1 text-xs font-medium text-slate-300 transition hover:bg-accentPositive/20 hover:text-accentPositive">
+                  <RotateCcw size={11} /> Restaurar
+                </button>
+              </div>
+            ))}
+            <button onClick={() => fileRef.current?.click()}
+              className="flex w-full items-center gap-2 rounded-xl border border-dashed border-white/[0.08] px-3 py-2 text-xs text-slate-500 transition hover:border-accentPositive/30 hover:text-accentPositive">
+              <FileUp size={13} /> Restaurar perfil de um arquivo
+            </button>
+            <input ref={fileRef} type="file" accept=".json" className="hidden"
+              onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) restaurarArquivo(f); }} />
+          </div>
+
           {/* About */}
           <div className="mt-4 border-t border-white/[0.06] pt-4">
             <p className="mb-2 text-[10px] font-medium uppercase tracking-wider text-slate-500">Sobre</p>
@@ -155,6 +271,9 @@ export function SettingsModal({ onClose }: Props) {
 
         </div>
       </div>
+      {excluindo && (
+        <ExcluirPerfilModal user={excluindo} onCancel={() => setExcluindo(null)} onConfirm={confirmarExclusao} />
+      )}
     </div>
   );
 }
